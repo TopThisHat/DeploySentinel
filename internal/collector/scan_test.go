@@ -252,6 +252,64 @@ func TestDiagnoseIngress_EmptyEndpoints(t *testing.T) {
 	}
 }
 
+func TestDiagnoseScanPod_RestartCountFlagsCrashloop(t *testing.T) {
+	// Crashlooping pod that's currently in Running phase between restarts.
+	// The Waiting check would miss it; the restart-count check must catch it.
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "crashloop-x", Namespace: "default"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:         "app",
+				RestartCount: 5,
+				State:        corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 1,
+						Reason:   "Error",
+					},
+				},
+			}},
+		},
+	}
+	finding, ok := diagnoseScanPod(pod)
+	if !ok {
+		t.Fatal("expected restart-count crashloop pod to be flagged")
+	}
+	if finding.Reason != "container_restarting" {
+		t.Errorf("reason=%q, want container_restarting", finding.Reason)
+	}
+	if !podLooksUnhealthy(pod) {
+		t.Error("podLooksUnhealthy should keep this pod for downstream checks")
+	}
+}
+
+func TestDiagnoseScanPod_LowRestartHealthyExit_NotFlagged(t *testing.T) {
+	// Two restarts with last-exit=0 (e.g. an init container that completed
+	// then the main container restarted once cleanly) is below threshold and
+	// has no error signal — should not be flagged.
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "fine-x", Namespace: "default"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:         "app",
+				RestartCount: 2,
+				State:        corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 0},
+				},
+			}},
+		},
+	}
+	if _, ok := diagnoseScanPod(pod); ok {
+		t.Error("clean-exit low-restart pod should not be flagged")
+	}
+	if podLooksUnhealthy(pod) {
+		t.Error("clean-exit low-restart pod should not be considered unhealthy")
+	}
+}
+
 func TestSortFindings_DeterministicOrder(t *testing.T) {
 	findings := []model.ResourceFinding{
 		{Ref: model.ResourceRef{Kind: "Pod", Name: "a"}, Severity: model.SeverityWarningStr},

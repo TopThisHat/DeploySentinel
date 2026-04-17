@@ -395,6 +395,29 @@ func diagnoseScanPod(p *corev1.Pod) (model.ResourceFinding, bool) {
 			}
 		}
 	}
+	// Crashlooping pods cycle through Waiting/Terminated/Running, so a
+	// point-in-time snapshot can land in Running between restarts and miss
+	// the Waiting check above. RestartCount is monotonic and survives the
+	// race; a high count plus a non-zero last-termination is an unambiguous
+	// crashloop signal regardless of current state. The threshold mirrors
+	// the knowledge/patterns "frequent restart" pattern.
+	const crashloopRestartThreshold = 3
+	for _, cs := range p.Status.ContainerStatuses {
+		if cs.RestartCount < crashloopRestartThreshold {
+			continue
+		}
+		term := cs.LastTerminationState.Terminated
+		if term == nil || term.ExitCode == 0 {
+			continue
+		}
+		return model.ResourceFinding{
+			Ref:      ref,
+			Severity: model.SeverityErrorStr,
+			Reason:   "container_restarting",
+			Summary: fmt.Sprintf("container %s has %d restarts (last exit %d: %s)",
+				cs.Name, cs.RestartCount, term.ExitCode, term.Reason),
+		}, true
+	}
 	return model.ResourceFinding{}, false
 }
 
@@ -408,6 +431,12 @@ func podLooksUnhealthy(p *corev1.Pod) bool {
 			if r == "CrashLoopBackOff" || r == "ImagePullBackOff" || r == "ErrImagePull" || r == "CreateContainerConfigError" {
 				return true
 			}
+		}
+		// Crashlooping pods are often momentarily Running between restarts.
+		// Keep them so diagnoseScanPod's restart-count check can flag them.
+		if cs.RestartCount >= 3 && cs.LastTerminationState.Terminated != nil &&
+			cs.LastTerminationState.Terminated.ExitCode != 0 {
+			return true
 		}
 	}
 	return false

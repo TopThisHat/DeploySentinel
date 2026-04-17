@@ -22,6 +22,13 @@ func NewRootCommand() *cobra.Command {
 		Use:   "deploysentinel",
 		Short: "AI-powered Kubernetes diagnostic tool",
 		Long:  "DeploySentinel helps developers diagnose Kubernetes deployment failures using AI-powered root cause analysis.",
+		// Execute() in this file is the single error reporter. Without these
+		// silences, cobra would also print "Error: <msg>" + the full usage
+		// dump on every non-nil RunE — which fires on the exit-code-1 path
+		// ("scan found unhealthy resources") even though that's not a usage
+		// error and shouldn't be visually noisy.
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
 			if err := config.Init(); err != nil {
 				return err
