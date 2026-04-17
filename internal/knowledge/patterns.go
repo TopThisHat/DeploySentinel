@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 
 	"github.com/deploysentinel/deploysentinel/internal/model"
 )
@@ -162,6 +164,34 @@ func matchedSignals(state *model.ClusterState, signals []string) []string {
 }
 
 func evaluateSignal(state *model.ClusterState, signal string) bool {
+	if evaluatePodSignal(state, signal) {
+		return true
+	}
+	if evaluateEventSignal(state, signal) {
+		return true
+	}
+	if evaluateStatefulSetSignal(state, signal) {
+		return true
+	}
+	if evaluateDaemonSetSignal(state, signal) {
+		return true
+	}
+	if evaluateJobSignal(state, signal) {
+		return true
+	}
+	if evaluateCronJobSignal(state, signal) {
+		return true
+	}
+	if evaluatePVCSignal(state, signal) {
+		return true
+	}
+	if evaluateIngressSignal(state, signal) {
+		return true
+	}
+	return false
+}
+
+func evaluatePodSignal(state *model.ClusterState, signal string) bool {
 	for _, pod := range state.Pods {
 		if pod.Pod == nil {
 			continue
@@ -196,7 +226,10 @@ func evaluateSignal(state *model.ClusterState, signal string) bool {
 			return true
 		}
 	}
+	return false
+}
 
+func evaluateEventSignal(state *model.ClusterState, signal string) bool {
 	for _, event := range state.Events {
 		if strings.Contains(signal, "event.reason == "+event.Reason) {
 			return true
@@ -208,8 +241,228 @@ func evaluateSignal(state *model.ClusterState, signal string) bool {
 			}
 		}
 	}
-
 	return false
+}
+
+func evaluateStatefulSetSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "statefulset.") {
+		return false
+	}
+	for _, sts := range state.StatefulSets {
+		if sts == nil {
+			continue
+		}
+		desired := int32(0)
+		if sts.Spec.Replicas != nil {
+			desired = *sts.Spec.Replicas
+		}
+		switch {
+		case signal == "statefulset.status.readyReplicas < desired":
+			if sts.Status.ReadyReplicas < desired {
+				return true
+			}
+		case signal == "statefulset.spec.serviceName.missing":
+			// Signal is asserted from the caller side — this is a placeholder
+			// until we wire service lookups into STS context.
+			if sts.Spec.ServiceName == "" {
+				return true
+			}
+		case signal == "statefulset.volumeClaimTemplates.present":
+			if len(sts.Spec.VolumeClaimTemplates) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluateDaemonSetSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "daemonset.") {
+		return false
+	}
+	for _, ds := range state.DaemonSets {
+		if ds == nil {
+			continue
+		}
+		switch signal {
+		case "daemonset.status.numberMisscheduled > 0":
+			if ds.Status.NumberMisscheduled > 0 {
+				return true
+			}
+		case "daemonset.status.numberReady < desired":
+			if ds.Status.NumberReady < ds.Status.DesiredNumberScheduled {
+				return true
+			}
+		case "daemonset.nodeSelector.noMatch":
+			if ds.Status.DesiredNumberScheduled == 0 && len(ds.Spec.Template.Spec.NodeSelector) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluateJobSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "job.") {
+		return false
+	}
+	for _, j := range state.Jobs {
+		if j == nil {
+			continue
+		}
+		for _, cond := range j.Status.Conditions {
+			if cond.Status != "True" {
+				continue
+			}
+			switch {
+			case signal == "job.condition.type == Failed" && cond.Type == batchv1.JobFailed:
+				return true
+			case strings.HasPrefix(signal, "job.condition.reason == "):
+				want := strings.TrimPrefix(signal, "job.condition.reason == ")
+				if cond.Reason == want {
+					return true
+				}
+			}
+		}
+		if signal == "job.status.failed >= backoffLimit" {
+			limit := int32(6)
+			if j.Spec.BackoffLimit != nil {
+				limit = *j.Spec.BackoffLimit
+			}
+			if limit > 0 && j.Status.Failed >= limit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluateCronJobSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "cronjob.") {
+		return false
+	}
+	for _, cj := range state.CronJobs {
+		if cj == nil {
+			continue
+		}
+		switch signal {
+		case "cronjob.spec.suspend == true":
+			if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
+				return true
+			}
+		case "cronjob.status.lastSuccessful.absent":
+			if cj.Status.LastSuccessfulTime == nil && cj.Status.LastScheduleTime != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluatePVCSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "pvc.") {
+		return false
+	}
+	for _, pvc := range state.PVCs {
+		if pvc == nil {
+			continue
+		}
+		switch signal {
+		case "pvc.status.phase == Pending":
+			if pvc.Status.Phase == corev1.ClaimPending {
+				return true
+			}
+		case "pvc.status.phase == Lost":
+			if pvc.Status.Phase == corev1.ClaimLost {
+				return true
+			}
+		case "pvc.spec.storageClassName.empty":
+			if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluateIngressSignal(state *model.ClusterState, signal string) bool {
+	if !strings.HasPrefix(signal, "ingress.") {
+		return false
+	}
+	for _, ing := range state.Ingresses {
+		if ing == nil {
+			continue
+		}
+		backends := ingressBackends(ing)
+		for _, backend := range backends {
+			ep := findEndpointsByName(state, ing.Namespace, backend)
+			switch signal {
+			case "ingress.backend.missing":
+				if ep == nil {
+					return true
+				}
+			case "ingress.backend.endpointsEmpty":
+				if ep != nil && endpointsAreEmpty(ep) {
+					return true
+				}
+			}
+		}
+		if signal == "ingress.tls.missing" && len(ing.Spec.TLS) == 0 && len(ing.Spec.Rules) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ingressBackends returns the Service names referenced by an Ingress
+// (defaultBackend + all rule/path backends). Duplicated by design from
+// the collector package so the knowledge package stays free of reverse
+// deps.
+func ingressBackends(ing *networkingv1.Ingress) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
+		add(ing.Spec.DefaultBackend.Service.Name)
+	}
+	for _, rule := range ing.Spec.Rules {
+		if rule.HTTP == nil {
+			continue
+		}
+		for _, path := range rule.HTTP.Paths {
+			if path.Backend.Service != nil {
+				add(path.Backend.Service.Name)
+			}
+		}
+	}
+	return out
+}
+
+func findEndpointsByName(state *model.ClusterState, namespace, name string) *corev1.Endpoints {
+	for _, ep := range state.Endpoints {
+		if ep != nil && ep.Namespace == namespace && ep.Name == name {
+			return ep
+		}
+	}
+	return nil
+}
+
+func endpointsAreEmpty(ep *corev1.Endpoints) bool {
+	for _, s := range ep.Subsets {
+		if len(s.Addresses) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // FormatMatchedPatterns renders patterns for inclusion in the LLM prompt.

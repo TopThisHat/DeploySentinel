@@ -37,6 +37,7 @@ func NewRootCommand() *cobra.Command {
 
 	config.BindFlags(cmd)
 	cmd.AddCommand(newDiagnoseCommand())
+	cmd.AddCommand(newScanCommand())
 	cmd.AddCommand(newVersionCommand())
 
 	return cmd

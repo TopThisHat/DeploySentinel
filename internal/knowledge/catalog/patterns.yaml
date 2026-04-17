@@ -477,3 +477,232 @@ patterns:
       - Confirm the image string follows `registry/repo:tag` or `...@sha256:...`
       - Avoid templating traps that leave the image as the empty string
       - Re-render any Helm/Kustomize values that feed the image field
+
+  # ---------------------------------------------------------------------------
+  # StatefulSet
+  # ---------------------------------------------------------------------------
+  - id: statefulset-not-ready
+    name: StatefulSet replicas not ready
+    category: statefulset
+    severity: high
+    signals:
+      - "statefulset.status.readyReplicas < desired"
+    context: |
+      One or more StatefulSet replicas have not reached Ready. StatefulSets roll
+      ordinally, so a stuck pod-N blocks pod-N+1 from starting. Common causes:
+      PVC not bound, readiness probe failing, or the headless service missing.
+    remediation:
+      - Check the lowest-ordinal pending pod first — it is the head of the blockage
+      - Verify the PVC for that ordinal is Bound
+      - Confirm the headless Service referenced by spec.serviceName exists
+
+  - id: statefulset-pvc-binding-stuck
+    name: StatefulSet blocked by PVC binding
+    category: statefulset
+    severity: high
+    signals:
+      - "statefulset.status.readyReplicas < desired"
+      - "pvc.status.phase == Pending"
+    context: |
+      A StatefulSet replica is waiting for its PersistentVolumeClaim to bind.
+      The ordinal guarantee means every subsequent replica is also blocked
+      until this PVC gets a PV or a provisioner completes.
+    remediation:
+      - Check whether a default StorageClass exists and can provision dynamically
+      - Confirm the CSI driver for the storage class is healthy
+      - "`kubectl describe pvc` on the pending claim for provisioner events"
+
+  # ---------------------------------------------------------------------------
+  # DaemonSet
+  # ---------------------------------------------------------------------------
+  - id: daemonset-node-selector-no-match
+    name: DaemonSet nodeSelector matches zero nodes
+    category: daemonset
+    severity: high
+    signals:
+      - "daemonset.nodeSelector.noMatch"
+    context: |
+      The DaemonSet's nodeSelector doesn't match any node in the cluster, so
+      Kubernetes scheduled zero replicas. Usually a typo in a label key/value
+      or a node label that was never applied.
+    remediation:
+      - Run `kubectl get nodes --show-labels` and compare against the selector
+      - Add the expected label to the right nodes, or fix the selector
+      - Consider tolerations if the target nodes are tainted
+
+  - id: daemonset-misscheduled
+    name: DaemonSet pods misscheduled
+    category: daemonset
+    severity: medium
+    signals:
+      - "daemonset.status.numberMisscheduled > 0"
+    context: |
+      DaemonSet status reports pods running on nodes that no longer match the
+      scheduling constraints (e.g. a label was removed, or tolerations changed).
+      These pods will be evicted; the count should drop to zero quickly.
+    remediation:
+      - Check recent node label / taint changes
+      - Confirm the DS's updateStrategy isn't blocked by a PodDisruptionBudget
+      - Wait a reconciliation cycle and re-check — this often self-corrects
+
+  - id: daemonset-not-fully-ready
+    name: DaemonSet desired/ready mismatch
+    category: daemonset
+    severity: medium
+    signals:
+      - "daemonset.status.numberReady < desired"
+    context: |
+      The DaemonSet controller scheduled pods on every eligible node, but not
+      all of them are Ready. Usually a readiness probe failure on specific
+      nodes, or per-node resource contention.
+    remediation:
+      - "`kubectl get pods -l <ds-selector> -o wide` to find which nodes are red"
+      - Inspect readiness probe logs / events on those pods
+      - Check node-level capacity (disk pressure, memory pressure) on the failing nodes
+
+  # ---------------------------------------------------------------------------
+  # Job / CronJob
+  # ---------------------------------------------------------------------------
+  - id: job-backoff-limit-exceeded
+    name: Job exhausted its backoff limit
+    category: job
+    severity: high
+    signals:
+      - "job.condition.reason == BackoffLimitExceeded"
+    context: |
+      The Job's pod template has failed enough times to exceed
+      spec.backoffLimit. The Job is now marked Failed and will not retry
+      further without a manual restart or controller intervention.
+    remediation:
+      - "`kubectl logs -l job-name=<job>` to see why the pods are failing"
+      - Fix the underlying command/image/config issue and re-apply the Job
+      - If retries were too aggressive, raise spec.backoffLimit after fixing the cause
+
+  - id: job-deadline-exceeded
+    name: Job exceeded its active deadline
+    category: job
+    severity: high
+    signals:
+      - "job.condition.reason == DeadlineExceeded"
+    context: |
+      spec.activeDeadlineSeconds elapsed before the Job's pods completed
+      successfully. Kubernetes terminates the remaining pods and marks the
+      Job Failed. Typical causes: real work-load exceeds the deadline, or
+      the pod is stuck waiting for an external dependency.
+    remediation:
+      - Profile the workload to confirm whether the deadline is realistic
+      - Check for external dependencies (DBs, APIs) that may be unresponsive
+      - Raise activeDeadlineSeconds or split the work into smaller units
+
+  - id: cronjob-suspended
+    name: CronJob is suspended
+    category: cronjob
+    severity: medium
+    signals:
+      - "cronjob.spec.suspend == true"
+    context: |
+      The CronJob has spec.suspend=true, so Kubernetes is not creating new
+      Job runs. This is intentional in maintenance windows, but often a
+      surprise when operators re-enable a deploy and forget to unsuspend.
+    remediation:
+      - "`kubectl patch cronjob <name> -p '{\"spec\":{\"suspend\":false}}'`"
+      - Confirm this was intentional (check recent change history)
+      - Consider adding a reminder / alert when CronJobs remain suspended
+
+  - id: cronjob-never-succeeded
+    name: CronJob has no successful runs
+    category: cronjob
+    severity: high
+    signals:
+      - "cronjob.status.lastSuccessful.absent"
+    context: |
+      The CronJob has scheduled at least one Job but none has completed
+      successfully. Either the Job template is broken, or every run is
+      exceeding its timeout / backoff limit.
+    remediation:
+      - "List recent runs: `kubectl get jobs -l cronjob=<name>`"
+      - Inspect logs from the most recent failed run
+      - "Fix the Job template, then re-trigger with `kubectl create job --from=cronjob/<name>`"
+
+  # ---------------------------------------------------------------------------
+  # Ingress
+  # ---------------------------------------------------------------------------
+  - id: ingress-backend-service-missing
+    name: Ingress backend Service missing
+    category: ingress
+    severity: high
+    signals:
+      - "ingress.backend.missing"
+    context: |
+      The Ingress references a Service (via path.backend.service.name or
+      defaultBackend) that doesn't exist in the same namespace. Traffic
+      for that rule will 503 at the ingress controller.
+    remediation:
+      - Create the referenced Service, or update the Ingress to a real one
+      - Confirm the Ingress and Service are in the same namespace
+      - Check whether a GitOps reconciler reverted the Service on you
+
+  - id: ingress-backend-endpoints-empty
+    name: Ingress backend has zero ready endpoints
+    category: ingress
+    severity: high
+    signals:
+      - "ingress.backend.endpointsEmpty"
+    context: |
+      The backend Service exists but its Endpoints object has no ready
+      addresses — meaning no pods match the Service selector and are Ready.
+      The ingress controller will return 503 for this rule.
+    remediation:
+      - Check that pods matching the Service selector are Running + Ready
+      - "`kubectl get endpoints <service>` to confirm zero addresses"
+      - If pods exist but aren't in Endpoints, check their readinessProbe
+
+  - id: ingress-tls-missing
+    name: Ingress has rules but no TLS configuration
+    category: ingress
+    severity: medium
+    signals:
+      - "ingress.tls.missing"
+    context: |
+      The Ingress defines hostname rules but has no spec.tls entries.
+      Requests will work over HTTP only, and any client expecting HTTPS
+      will fail. Often an oversight after porting from a controller that
+      auto-terminated TLS.
+    remediation:
+      - Add a TLS block referencing a Secret that contains the cert + key
+      - If using cert-manager, ensure a Certificate resource targets this host
+      - Confirm the ingress controller is configured for TLS passthrough if intended
+
+  # ---------------------------------------------------------------------------
+  # PersistentVolumeClaim
+  # ---------------------------------------------------------------------------
+  - id: pvc-pending
+    name: PersistentVolumeClaim is Pending
+    category: storage
+    severity: high
+    signals:
+      - "pvc.status.phase == Pending"
+    context: |
+      The PVC has not been bound to a PersistentVolume. Common causes: the
+      requested StorageClass doesn't exist, the CSI driver failed to
+      provision, or the binding is waiting on the first consumer pod.
+    remediation:
+      - "`kubectl describe pvc` to see the provisioner events"
+      - Confirm the StorageClass exists and names a healthy provisioner
+      - For WaitForFirstConsumer mode, ensure a pod actually references the PVC
+
+  - id: pvc-lost
+    name: PersistentVolumeClaim Lost its bound volume
+    category: storage
+    severity: critical
+    signals:
+      - "pvc.status.phase == Lost"
+    context: |
+      The PV that this PVC was bound to is no longer available. The pod
+      using this claim cannot mount its volume. Usually a deleted PV, a
+      disappeared backing disk, or a failed CSI driver node plugin.
+    remediation:
+      - Check whether the referenced PV was deleted out-of-band
+      - Inspect the CSI driver pods on the node
+      - Restore from backup if the underlying storage is gone; the PVC
+        itself cannot re-bind once Lost
