@@ -11,7 +11,9 @@ import (
 )
 
 func (c *Collector) collectEvents(ctx context.Context, namespace string) ([]model.EventInfo, error) {
-	events, err := c.client.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{})
+	callCtx, cancel := c.callCtx(ctx)
+	defer cancel()
+	events, err := c.client.CoreV1().Events(namespace).List(callCtx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list events: %w", err)
 	}

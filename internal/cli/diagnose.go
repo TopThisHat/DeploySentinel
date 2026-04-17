@@ -99,6 +99,11 @@ func runDiagnose(_ *cobra.Command, args []string, flags *diagnoseFlags) error {
 		return cliError(err)
 	}
 
+	if state.Partial {
+		slog.Warn("cluster state was partially collected", "errors", state.CollectionErrors)
+		fmt.Fprintf(os.Stderr, "Note: %d collection call(s) failed; diagnosis will be based on partial state.\n", len(state.CollectionErrors))
+	}
+
 	// Redact BEFORE anything else touches the state — the prompt builder, the
 	// dry-run printer, and the JSON renderer should all see sanitized content.
 	red.RedactState(state)
@@ -133,7 +138,20 @@ func runDiagnose(_ *cobra.Command, args []string, flags *diagnoseFlags) error {
 	a := analyzer.NewClaudeAnalyzer(cfg.APIKey, cfg.Model)
 	diagnosis, err := a.Diagnose(ctx, state, patternContext)
 	if err != nil {
-		return cliError(fmt.Errorf("analysis failed: %w", err))
+		// If Claude is unreachable after retries, degrade to a pattern-based
+		// fallback diagnosis rather than failing the whole run. This keeps
+		// DeploySentinel useful in air-gapped / rate-limited environments.
+		if analyzer.IsClaudeUnavailable(err) {
+			slog.Warn("claude unavailable, falling back to pattern-based diagnosis", "error", err)
+			fmt.Fprintln(os.Stderr, "Claude API unavailable after retries — producing fallback diagnosis from pattern matches only.")
+			var matchedPatterns []knowledge.Pattern
+			if matcher != nil {
+				matchedPatterns = matcher.Match(state)
+			}
+			diagnosis = analyzer.FallbackDiagnosis(state, matchedPatterns)
+		} else {
+			return cliError(fmt.Errorf("analysis failed: %w", err))
+		}
 	}
 	diagnosis.PatternMatches = matchedPatternNames
 
@@ -159,7 +177,7 @@ func renderDiagnosis(format string, state *model.ClusterState, d *model.Diagnosi
 			Name:      state.TargetName,
 			Namespace: state.Namespace,
 		}
-		return renderer.NewJSON(os.Stdout).Render(target, d, false)
+		return renderer.NewJSON(os.Stdout).Render(target, d, state.Partial)
 	default:
 		renderer.New().Render(d)
 		return nil

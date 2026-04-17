@@ -3,7 +3,9 @@ package analyzer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -14,6 +16,7 @@ import (
 type ClaudeAnalyzer struct {
 	client *anthropic.Client
 	model  string
+	retry  RetryConfig
 }
 
 func NewClaudeAnalyzer(apiKey, model string) *ClaudeAnalyzer {
@@ -27,6 +30,12 @@ func NewClaudeAnalyzer(apiKey, model string) *ClaudeAnalyzer {
 		client: &client,
 		model:  model,
 	}
+}
+
+// WithRetry overrides the default retry policy. Useful for tests.
+func (a *ClaudeAnalyzer) WithRetry(cfg RetryConfig) *ClaudeAnalyzer {
+	a.retry = cfg
+	return a
 }
 
 type diagnosisResponse struct {
@@ -45,20 +54,28 @@ type remediationStepJS struct {
 func (a *ClaudeAnalyzer) Diagnose(ctx context.Context, state *model.ClusterState, patternContext string) (*model.Diagnosis, error) {
 	prompt := buildDiagnosticPrompt(state, patternContext)
 
-	resp, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
-		Model:     a.model,
-		MaxTokens: 4096,
-		System: []anthropic.TextBlockParam{
-			{Text: systemPrompt},
-		},
-		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(
-				anthropic.NewTextBlock(prompt),
-			),
-		},
+	var resp *anthropic.Message
+	err := retry(ctx, a.retry, func() error {
+		r, rerr := a.client.Messages.New(ctx, anthropic.MessageNewParams{
+			Model:     a.model,
+			MaxTokens: 4096,
+			System: []anthropic.TextBlockParam{
+				{Text: systemPrompt},
+			},
+			Messages: []anthropic.MessageParam{
+				anthropic.NewUserMessage(
+					anthropic.NewTextBlock(prompt),
+				),
+			},
+		})
+		if rerr != nil {
+			return rerr
+		}
+		resp = r
+		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("claude API error: %w", err)
+		return nil, &ClaudeUnavailableError{Err: err}
 	}
 
 	if len(resp.Content) == 0 {
@@ -79,6 +96,7 @@ func (a *ClaudeAnalyzer) Diagnose(ctx context.Context, state *model.ClusterState
 
 	var diagResp diagnosisResponse
 	if err := json.Unmarshal([]byte(responseText), &diagResp); err != nil {
+		slog.Warn("claude response was not valid JSON; returning raw text", "error", err)
 		return &model.Diagnosis{ //nolint:nilerr // fallback: return raw text when Claude doesn't produce valid JSON
 			RootCause: responseText,
 			Severity:  model.SeverityMedium,
@@ -100,6 +118,25 @@ func (a *ClaudeAnalyzer) Diagnose(ctx context.Context, state *model.ClusterState
 	}
 
 	return diagnosis, nil
+}
+
+// ClaudeUnavailableError wraps an underlying API error after all retry
+// attempts have been exhausted. Callers can detect this with errors.As and
+// fall back to a pattern-only diagnosis.
+type ClaudeUnavailableError struct {
+	Err error
+}
+
+func (e *ClaudeUnavailableError) Error() string {
+	return fmt.Sprintf("claude API unavailable after retries: %v", e.Err)
+}
+
+func (e *ClaudeUnavailableError) Unwrap() error { return e.Err }
+
+// IsClaudeUnavailable reports whether err is (or wraps) a ClaudeUnavailableError.
+func IsClaudeUnavailable(err error) bool {
+	var unavail *ClaudeUnavailableError
+	return errors.As(err, &unavail)
 }
 
 func parseSeverity(s string) model.Severity {

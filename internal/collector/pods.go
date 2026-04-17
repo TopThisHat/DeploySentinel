@@ -12,20 +12,23 @@ import (
 	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
-func (c *Collector) collectPodDetails(ctx context.Context, namespace string, pods *corev1.PodList) ([]model.PodInfo, error) {
+func (c *Collector) collectPodDetails(ctx context.Context, namespace string, pods *corev1.PodList, state *model.ClusterState) []model.PodInfo {
 	podInfos := make([]model.PodInfo, 0, len(pods.Items))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		logs, err := c.collectPodLogs(ctx, namespace, pod.Name, pod)
 		if err != nil {
 			logs = map[string]string{"error": fmt.Sprintf("failed to collect logs: %v", err)}
+			if state != nil {
+				state.RecordErr(fmt.Sprintf("collect logs for pod %s", pod.Name), err)
+			}
 		}
 		podInfos = append(podInfos, model.PodInfo{
 			Pod:  pod,
 			Logs: logs,
 		})
 	}
-	return podInfos, nil
+	return podInfos
 }
 
 func (c *Collector) collectPodLogs(ctx context.Context, namespace, podName string, pod *corev1.Pod) (map[string]string, error) {
@@ -36,7 +39,9 @@ func (c *Collector) collectPodLogs(ctx context.Context, namespace, podName strin
 	containers = append(containers, pod.Spec.Containers...)
 	for i := range containers {
 		container := &containers[i]
-		log, err := getContainerLog(ctx, c.client, namespace, podName, container.Name, c.logLines, false)
+		logCtx, logCancel := c.callCtx(ctx)
+		log, err := getContainerLog(logCtx, c.client, namespace, podName, container.Name, c.logLines, false)
+		logCancel()
 		if err != nil {
 			logs[container.Name] = fmt.Sprintf("[error fetching logs: %v]", err)
 			continue
@@ -46,8 +51,10 @@ func (c *Collector) collectPodLogs(ctx context.Context, namespace, podName strin
 		for j := range pod.Status.ContainerStatuses {
 			cs := &pod.Status.ContainerStatuses[j]
 			if cs.Name == container.Name && cs.RestartCount > 0 {
-				prevLog, err := getContainerLog(ctx, c.client, namespace, podName, container.Name, c.logLines, true)
-				if err == nil && prevLog != "" {
+				prevCtx, prevCancel := c.callCtx(ctx)
+				prevLog, perr := getContainerLog(prevCtx, c.client, namespace, podName, container.Name, c.logLines, true)
+				prevCancel()
+				if perr == nil && prevLog != "" {
 					logs[container.Name+"-previous"] = prevLog
 				}
 				break

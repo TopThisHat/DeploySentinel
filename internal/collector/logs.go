@@ -10,7 +10,9 @@ import (
 )
 
 func (c *Collector) collectServices(ctx context.Context, namespace string, matchLabels map[string]string) ([]model.ServiceInfo, error) {
-	services, err := c.client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	callCtx, cancel := c.callCtx(ctx)
+	defer cancel()
+	services, err := c.client.CoreV1().Services(namespace).List(callCtx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list services: %w", err)
 	}
