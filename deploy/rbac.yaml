@@ -1,0 +1,105 @@
+# DeploySentinel RBAC
+# -------------------
+# ClusterRole granting the read-only permissions DeploySentinel needs to
+# collect cluster state for diagnosis. Bind this to whichever identity
+# (user, group, or ServiceAccount) will run `deploysentinel`.
+#
+# Apply:
+#   kubectl apply -f deploy/rbac.yaml
+#
+# Bind to a specific ServiceAccount (example):
+#   kubectl create rolebinding deploysentinel-binding \
+#     --clusterrole=deploysentinel-diagnostic \
+#     --serviceaccount=default:deploysentinel \
+#     --namespace=default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: deploysentinel-diagnostic
+  labels:
+    app.kubernetes.io/name: deploysentinel
+    app.kubernetes.io/component: diagnostic
+rules:
+  # Workloads we diagnose
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - statefulsets
+      - daemonsets
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["get", "list", "watch"]
+
+  # Pods + their logs (logs is a subresource)
+  - apiGroups: [""]
+    resources:
+      - pods
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs: ["get"]
+
+  # Events are the primary signal for scheduling / image pull failures
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["events.k8s.io"]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+
+  # Networking + storage context for correlation
+  - apiGroups: [""]
+    resources:
+      - services
+      - endpoints
+      - configmaps
+      - persistentvolumeclaims
+      - nodes
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch"]
+
+  # Namespace metadata (never secrets)
+  - apiGroups: [""]
+    resources:
+      - namespaces
+    verbs: ["get", "list"]
+---
+# Optional: a ServiceAccount purpose-built for CI usage. Remove or rename
+# freely; the ClusterRole above is the only required piece.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deploysentinel
+  namespace: default
+  labels:
+    app.kubernetes.io/name: deploysentinel
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: deploysentinel-diagnostic
+  labels:
+    app.kubernetes.io/name: deploysentinel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: deploysentinel-diagnostic
+subjects:
+  - kind: ServiceAccount
+    name: deploysentinel
+    namespace: default
