@@ -27,7 +27,7 @@ func TestJSONRenderer_SchemaAndFields(t *testing.T) {
 	target := Target{Kind: "Deployment", Name: "my-app", Namespace: "prod"}
 
 	var buf bytes.Buffer
-	if err := NewJSON(&buf).Render(target, d, false); err != nil {
+	if err := NewJSON(&buf).Render(target, d, RenderOptions{}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 
@@ -82,7 +82,7 @@ func TestJSONRenderer_EmptySlicesAreArraysNotNull(t *testing.T) {
 		// deliberately nil slices
 	}
 	var buf bytes.Buffer
-	if err := NewJSON(&buf).Render(Target{Kind: "Pod", Name: "p", Namespace: "ns"}, d, false); err != nil {
+	if err := NewJSON(&buf).Render(Target{Kind: "Pod", Name: "p", Namespace: "ns"}, d, RenderOptions{}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestJSONRenderer_EmptySlicesAreArraysNotNull(t *testing.T) {
 func TestJSONRenderer_PartialFlag(t *testing.T) {
 	d := &model.Diagnosis{RootCause: "x", Severity: model.SeverityMedium}
 	var buf bytes.Buffer
-	if err := NewJSON(&buf).Render(Target{Kind: "Pod", Name: "p", Namespace: "n"}, d, true); err != nil {
+	if err := NewJSON(&buf).Render(Target{Kind: "Pod", Name: "p", Namespace: "n"}, d, RenderOptions{Partial: true}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	if !strings.Contains(buf.String(), `"partial": true`) {
@@ -108,7 +108,50 @@ func TestJSONRenderer_PartialFlag(t *testing.T) {
 
 func TestJSONRenderer_NilDiagnosis(t *testing.T) {
 	var buf bytes.Buffer
-	if err := NewJSON(&buf).Render(Target{}, nil, false); err == nil {
+	if err := NewJSON(&buf).Render(Target{}, nil, RenderOptions{}); err == nil {
 		t.Error("expected error for nil diagnosis")
+	}
+}
+
+func TestJSONRenderer_PatternMatchesFromOptions(t *testing.T) {
+	d := &model.Diagnosis{
+		RootCause: "OOMKilled",
+		Severity:  model.SeverityHigh,
+		// NOTE: legacy name-only list left intentionally populated to confirm
+		// it is ignored when detailed matches are supplied via options.
+		PatternMatches: []string{"legacy-should-be-overridden"},
+	}
+	opts := RenderOptions{
+		PatternMatches: []PatternMatch{
+			{ID: "crashloopbackoff-oom", Name: "CrashLoopBackOff due to OOM Kill", Severity: "high", Confidence: "high", Score: 1.0, Category: "resource-limits"},
+			{ID: "liveness-probe-restart", Name: "Container restarting due to liveness probe failure", Severity: "high", Confidence: "medium", Score: 0.66},
+		},
+	}
+	var buf bytes.Buffer
+	if err := NewJSON(&buf).Render(Target{Kind: "Pod", Name: "p", Namespace: "n"}, d, opts); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(buf.String(), `"confidence": "high"`) {
+		t.Errorf("expected confidence surfaced in JSON:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "legacy-should-be-overridden") {
+		t.Errorf("detailed matches should override legacy list:\n%s", buf.String())
+	}
+}
+
+func TestJSONRenderer_LegacyFallback(t *testing.T) {
+	d := &model.Diagnosis{
+		RootCause:      "whatever",
+		Severity:       model.SeverityLow,
+		PatternMatches: []string{"pattern-a", "pattern-b"},
+	}
+	var buf bytes.Buffer
+	if err := NewJSON(&buf).Render(Target{}, d, RenderOptions{}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, want := range []string{"pattern-a", "pattern-b"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("legacy fallback should surface pattern name %q", want)
+		}
 	}
 }

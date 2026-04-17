@@ -35,4 +35,13 @@ func TestExitError_Unwrap(t *testing.T) {
 	if inner.Error() != "" {
 		t.Errorf("Error() with nil err should be empty, got %q", inner.Error())
 	}
+	if inner.Unwrap() != nil {
+		t.Errorf("Unwrap() with nil inner should be nil, got %v", inner.Unwrap())
+	}
+
+	cause := &testErr{msg: "root cause"}
+	wrapped := &exitError{code: ExitProblem, err: cause}
+	if wrapped.Unwrap() != cause {
+		t.Errorf("Unwrap() should return inner error, got %v", wrapped.Unwrap())
+	}
 }

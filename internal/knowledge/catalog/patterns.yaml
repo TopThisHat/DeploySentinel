@@ -1,40 +1,32 @@
+# Diagnostic pattern catalog.
+#
+# Each pattern is evaluated against the collected ClusterState. Signals are
+# strings interpreted by internal/knowledge/patterns.go — they support:
+#   - "containerStatus.state.waiting.reason == <REASON>"
+#   - "containerStatus.lastState.terminated.reason == <REASON>"
+#   - "containerStatus.lastState.terminated.exitCode != 0"
+#   - "pod.status.containerStatuses[].restartCount > N"
+#   - "pod.status.phase == <Phase>"
+#   - "event.reason == <Reason>"
+#   - "event.message contains <substring>"
+#
+# The matcher evaluates every signal independently and reports a confidence
+# score = matched_signals / total_signals. Patterns should list enough
+# signals that a clean match scores ≥ 0.8 (high confidence) and a near-miss
+# is distinguishable from a false positive.
 patterns:
-  - id: crashloopbackoff-oom
-    name: CrashLoopBackOff due to OOM Kill
-    severity: high
-    signals:
-      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
-      - "containerStatus.lastState.terminated.reason == OOMKilled"
-    context: |
-      Container is being OOM killed repeatedly. The container's memory usage exceeds
-      its memory limit, causing the kernel to kill the process. Common causes include
-      memory leaks, undersized limits, or JVM heap misconfiguration.
-    remediation:
-      - Increase memory limits in the resource spec
-      - Profile application memory usage under load
-      - For JVM apps, ensure -Xmx is set below the container memory limit
-
-  - id: crashloopbackoff-exit1
-    name: CrashLoopBackOff with non-zero exit code
-    severity: high
-    signals:
-      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
-      - "containerStatus.lastState.terminated.exitCode != 0"
-    context: |
-      Container is crash-looping with a non-zero exit code. The application is failing
-      to start or crashing shortly after startup. Check logs for the root cause.
-    remediation:
-      - Check container logs for error messages
-      - Verify environment variables and config are correct
-      - Ensure the container image and entrypoint are valid
-
+  # ---------------------------------------------------------------------------
+  # Image pull
+  # ---------------------------------------------------------------------------
   - id: imagepullbackoff
     name: ImagePullBackOff
+    category: image-pull
     severity: high
     signals:
       - "containerStatus.state.waiting.reason == ImagePullBackOff"
+      - "event.reason == Failed"
     context: |
-      Kubernetes cannot pull the container image. This is usually caused by an incorrect
+      Kubernetes cannot pull the container image. Usually caused by an incorrect
       image name/tag, missing registry credentials, or a private registry without
       imagePullSecrets configured.
     remediation:
@@ -42,17 +34,201 @@ patterns:
       - Check imagePullSecrets are configured for private registries
       - Ensure the node has network access to the registry
 
+  - id: errimagepull
+    name: ErrImagePull
+    category: image-pull
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == ErrImagePull"
+    context: |
+      The first image pull attempt failed. Commonly a wrong image name, a
+      non-existent tag, or the registry rejecting the request.
+    remediation:
+      - Run `docker pull <image>` or `crictl pull <image>` locally to reproduce
+      - Confirm the tag exists — digest-pinning the image is recommended
+      - Check imagePullSecrets if the registry requires authentication
+
+  - id: image-manifest-unknown
+    name: Image manifest unknown
+    category: image-pull
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == ErrImagePull"
+      - "event.message contains manifest unknown"
+    context: |
+      The registry accepted the request but the tag/digest does not exist.
+      Typical root cause: a tag was deleted, a CI job failed to push, or the
+      deploy references a stale digest.
+    remediation:
+      - Verify the tag was actually pushed to the registry
+      - Re-run the CI build that publishes the image
+      - Use `kubectl describe pod` to see the full registry error
+
+  - id: image-auth-required
+    name: Image pull authorization required
+    category: image-pull
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == ImagePullBackOff"
+      - "event.message contains unauthorized"
+    context: |
+      The registry rejected the pull because the cluster did not present valid
+      credentials. Common when imagePullSecrets is missing, expired, or
+      attached to the wrong ServiceAccount.
+    remediation:
+      - Verify imagePullSecrets references an existing secret in the same namespace
+      - Check the secret is of type `kubernetes.io/dockerconfigjson`
+      - Ensure the ServiceAccount used by the pod carries the secret
+
+  # ---------------------------------------------------------------------------
+  # Resource limits / evictions
+  # ---------------------------------------------------------------------------
+  - id: crashloopbackoff-oom
+    name: CrashLoopBackOff due to OOM Kill
+    category: resource-limits
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
+      - "containerStatus.lastState.terminated.reason == OOMKilled"
+    context: |
+      Container is being OOM killed repeatedly. The container's memory usage
+      exceeds its limit, causing the kernel to kill the process. Common causes:
+      memory leaks, undersized limits, JVM heap misconfiguration.
+    remediation:
+      - Increase memory limits in the resource spec
+      - Profile application memory usage under load
+      - For JVM apps, ensure -Xmx is set below the container memory limit
+
+  - id: crashloopbackoff-exit1
+    name: CrashLoopBackOff with non-zero exit code
+    category: resource-limits
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
+      - "containerStatus.lastState.terminated.exitCode != 0"
+    context: |
+      Container is crash-looping with a non-zero exit code. The application is
+      failing to start or crashing shortly after startup. Logs usually carry
+      the root cause.
+    remediation:
+      - Check container logs (including previous logs) for error messages
+      - Verify environment variables and config are correct
+      - Ensure the container image and entrypoint are valid
+
+  - id: evicted-memory-pressure
+    name: Pod evicted due to memory pressure
+    category: resource-limits
+    severity: high
+    signals:
+      - "event.reason == Evicted"
+      - "event.message contains memory pressure"
+    context: |
+      The kubelet evicted the pod because the node is under memory pressure.
+      The pod was chosen based on priority, memory request overage, and QoS class.
+    remediation:
+      - Set memory requests close to actual steady-state usage
+      - Promote the pod to a Guaranteed QoS class (requests == limits)
+      - Scale the cluster or reduce co-tenancy on the affected node
+
+  - id: evicted-ephemeral-storage
+    name: Pod evicted due to ephemeral storage pressure
+    category: resource-limits
+    severity: high
+    signals:
+      - "event.reason == Evicted"
+      - "event.message contains ephemeral-storage"
+    context: |
+      The kubelet evicted the pod because the container's ephemeral storage usage
+      exceeded its limit or the node ran out of disk. Frequent offenders: log
+      files, cache directories, and /tmp scratch space.
+    remediation:
+      - Add an ephemeral-storage request/limit to the container spec
+      - Mount a PVC for log/cache data instead of writing to the container FS
+      - Confirm log rotation is configured for the application
+
+  # ---------------------------------------------------------------------------
+  # Probes
+  # ---------------------------------------------------------------------------
+  - id: readiness-probe-failing
+    name: Readiness probe failing
+    category: probes
+    severity: medium
+    signals:
+      - "event.reason == Unhealthy"
+      - "event.message contains Readiness probe failed"
+    context: |
+      The pod's readiness probe is failing, which means the pod will not receive
+      traffic from services. The application may be starting slowly, the probe
+      endpoint may be misconfigured, or the application may be in a degraded state.
+    remediation:
+      - Verify the readiness probe endpoint path and port are correct
+      - Increase initialDelaySeconds if the app needs more startup time
+      - Check that the application is actually healthy on the probe endpoint
+
+  - id: liveness-probe-restart
+    name: Container restarting due to liveness probe failure
+    category: probes
+    severity: high
+    signals:
+      - "pod.status.containerStatuses[].restartCount > 3"
+      - "event.reason == Unhealthy"
+      - "event.message contains Liveness probe failed"
+    context: |
+      The liveness probe is failing and causing container restarts. The application
+      may be deadlocked, overloaded, or the probe configuration may be too
+      aggressive for the application's behavior.
+    remediation:
+      - Check if the application is actually hanging or deadlocked
+      - Increase timeoutSeconds and failureThreshold for the liveness probe
+      - Ensure the probe endpoint is lightweight and doesn't depend on downstream services
+
+  - id: startup-probe-timeout
+    name: Startup probe exceeded failureThreshold
+    category: probes
+    severity: high
+    signals:
+      - "event.reason == Unhealthy"
+      - "event.message contains Startup probe failed"
+    context: |
+      The startup probe never succeeded within its failureThreshold × periodSeconds
+      budget, so the kubelet killed the container. Typical for slow-booting apps
+      (JVM cold start, large migrations) that outgrew their startup budget.
+    remediation:
+      - Increase failureThreshold on the startup probe
+      - Move heavy initialization work out of the request path (lazy / async)
+      - If the app doesn't have a startup phase, remove the startup probe entirely
+
+  - id: probe-port-misconfigured
+    name: Probe targets a port the container does not expose
+    category: probes
+    severity: medium
+    signals:
+      - "event.reason == Unhealthy"
+      - "event.message contains connection refused"
+    context: |
+      The probe is hitting a TCP port that the application isn't listening on. Often
+      a mismatch between the probe's port and the container's actual bind port, or
+      the app binds to `127.0.0.1` instead of `0.0.0.0`.
+    remediation:
+      - Confirm the app binds to 0.0.0.0 on the probe port, not just localhost
+      - Align the probe's port with the container's `containerPort`
+      - Curl the probe endpoint from another pod to reproduce the failure
+
+  # ---------------------------------------------------------------------------
+  # Scheduling
+  # ---------------------------------------------------------------------------
   - id: pending-insufficient-resources
     name: Pod Pending due to insufficient resources
+    category: scheduling
     severity: medium
     signals:
       - "pod.status.phase == Pending"
       - "event.reason == FailedScheduling"
       - "event.message contains Insufficient"
     context: |
-      The pod cannot be scheduled because no node has sufficient resources (CPU or memory).
-      Either the resource requests are too high, the cluster is under-provisioned, or other
-      pods are consuming available resources.
+      No node has sufficient resources (CPU or memory) to satisfy this pod's
+      requests. Either the requests are over-provisioned, the cluster is too
+      small, or other pods are consuming available resources.
     remediation:
       - Review and reduce resource requests if they are over-provisioned
       - Scale up the cluster by adding more nodes
@@ -60,76 +236,244 @@ patterns:
 
   - id: pending-unschedulable
     name: Pod Pending due to node affinity/taint
+    category: scheduling
     severity: medium
     signals:
       - "pod.status.phase == Pending"
       - "event.reason == FailedScheduling"
       - "event.message contains node(s) had taint"
     context: |
-      The pod cannot be scheduled because no node matches the pod's node affinity, node
-      selector, or toleration requirements. This is a scheduling constraint mismatch.
+      No node matches the pod's node affinity, nodeSelector, or toleration
+      requirements. This is a scheduling constraint mismatch, not a capacity issue.
     remediation:
       - Check nodeSelector and nodeAffinity rules match available nodes
       - Add tolerations if nodes have taints
       - Verify node labels match the pod's scheduling constraints
 
+  - id: pending-topology-spread
+    name: Pod Pending due to topology spread constraints
+    category: scheduling
+    severity: medium
+    signals:
+      - "pod.status.phase == Pending"
+      - "event.reason == FailedScheduling"
+      - "event.message contains topology spread"
+    context: |
+      TopologySpreadConstraints prevented the scheduler from placing the pod.
+      Usually caused by maxSkew being too strict for the current topology, or
+      the required domain (e.g. zone) being unavailable.
+    remediation:
+      - Increase `maxSkew` or relax `whenUnsatisfiable` to ScheduleAnyway
+      - Add nodes in the missing topology domain
+      - Check that node labels carry the topology key referenced by the constraint
+
+  - id: pending-volume-node-affinity
+    name: Pod Pending due to PV/node affinity mismatch
+    category: scheduling
+    severity: medium
+    signals:
+      - "pod.status.phase == Pending"
+      - "event.reason == FailedScheduling"
+      - "event.message contains volume node affinity conflict"
+    context: |
+      A PersistentVolume bound to the pod is pinned to a node (or zone) that the
+      scheduler can't place the pod on. Common with local volumes and zonal
+      EBS/PD disks after a node goes away.
+    remediation:
+      - Reschedule to a node in the PV's zone, or use a regional volume
+      - Delete and recreate the PVC so a new PV can be provisioned locally
+      - For local volumes, check that the `volumeBindingMode` is WaitForFirstConsumer
+
+  # ---------------------------------------------------------------------------
+  # Networking / services
+  # ---------------------------------------------------------------------------
+  - id: service-no-endpoints
+    name: Service has no endpoints
+    category: networking
+    severity: high
+    signals:
+      - "event.reason == FailedToUpdateEndpoint"
+      - "event.message contains no endpoints"
+    context: |
+      The service has a selector but no matching pods are ready. Traffic to this
+      service will fail. Either no pods match the selector labels, or all matching
+      pods are not passing their readiness probes.
+    remediation:
+      - Verify the service selector labels match the pod labels
+      - Check if pods with matching labels exist and are running
+      - Ensure pods pass their readiness probes
+
+  - id: dns-resolution-failure
+    name: DNS resolution failure inside pod
+    category: networking
+    severity: high
+    signals:
+      - "event.message contains no such host"
+    context: |
+      The pod cannot resolve a hostname. Common causes: CoreDNS unhealthy,
+      restrictive NetworkPolicy blocking UDP/53 to kube-dns, or the service
+      name is simply wrong.
+    remediation:
+      - Confirm kube-dns/CoreDNS pods are Ready in `kube-system`
+      - Exec into the pod and run `nslookup kubernetes.default`
+      - Check NetworkPolicies aren't blocking egress to kube-dns
+
+  - id: networkpolicy-deny
+    name: Connection blocked by NetworkPolicy
+    category: networking
+    severity: high
+    signals:
+      - "event.message contains connection timed out"
+    context: |
+      The pod's connection attempts are timing out against a destination that
+      otherwise exists. Usually a NetworkPolicy is denying the egress or the
+      destination's ingress policy is filtering the source.
+    remediation:
+      - List NetworkPolicies in both source and destination namespaces
+      - Temporarily relax the policy to isolate the rule blocking the traffic
+      - Confirm the CNI plugin supports NetworkPolicy enforcement
+
+  # ---------------------------------------------------------------------------
+  # Storage
+  # ---------------------------------------------------------------------------
+  - id: pvc-pending-no-storageclass
+    name: PVC pending — no matching StorageClass
+    category: storage
+    severity: high
+    signals:
+      - "event.reason == ProvisioningFailed"
+      - "event.message contains no storage class"
+    context: |
+      The PersistentVolumeClaim references a StorageClass that doesn't exist, or
+      no default StorageClass is set in the cluster. The pod will stay Pending
+      until the PVC binds.
+    remediation:
+      - Set a default StorageClass with `storageclass.kubernetes.io/is-default-class=true`
+      - Change the PVC's `storageClassName` to an existing class
+      - Confirm the CSI driver for the requested class is installed
+
+  - id: volume-mount-failed
+    name: Volume mount failed
+    category: storage
+    severity: high
+    signals:
+      - "event.reason == FailedMount"
+    context: |
+      The kubelet failed to mount a volume into the pod. Common causes: secret
+      or configmap missing, PV attach timeout on the node, or a permissions
+      issue on a hostPath mount.
+    remediation:
+      - Check that referenced ConfigMaps and Secrets exist in the namespace
+      - Describe the pod to see the exact mount error
+      - For CSI volumes, verify the driver is healthy on the target node
+
+  - id: multi-attach-rwo
+    name: ReadWriteOnce volume already attached elsewhere
+    category: storage
+    severity: high
+    signals:
+      - "event.reason == FailedAttachVolume"
+      - "event.message contains Multi-Attach error"
+    context: |
+      An RWO PersistentVolume is already attached to another node. The scheduler
+      placed the replacement pod on a different node before the previous
+      attachment was released, so the new mount is blocked.
+    remediation:
+      - Use a Deployment strategy of Recreate (not RollingUpdate) for RWO workloads
+      - Migrate to RWX storage if multiple pods need the volume concurrently
+      - Manually detach the volume from the previous node if it's stuck
+
+  # ---------------------------------------------------------------------------
+  # RBAC
+  # ---------------------------------------------------------------------------
+  - id: rbac-forbidden
+    name: Pod request forbidden by RBAC
+    category: rbac
+    severity: high
+    signals:
+      - "event.message contains forbidden"
+    context: |
+      The pod's ServiceAccount does not have the RBAC permissions its workload
+      is trying to exercise. Typical for controllers and operators that talk to
+      the Kubernetes API without the required Role/ClusterRole.
+    remediation:
+      - Inspect the exact API verb + resource in the error message
+      - Create a Role/ClusterRole granting that permission
+      - Bind it to the pod's ServiceAccount with a RoleBinding/ClusterRoleBinding
+
+  - id: serviceaccount-missing
+    name: Pod references a missing ServiceAccount
+    category: rbac
+    severity: high
+    signals:
+      - "event.reason == FailedCreate"
+      - "event.message contains serviceaccount"
+    context: |
+      The pod spec references a ServiceAccount that doesn't exist in the
+      namespace. The pod will fail to admit until the SA is created.
+    remediation:
+      - Create the referenced ServiceAccount in the same namespace
+      - Update the pod spec to reference an existing SA
+      - Check whether a GitOps tool is reconciling the SA out from under you
+
+  # ---------------------------------------------------------------------------
+  # Init / sidecar
+  # ---------------------------------------------------------------------------
+  - id: init-container-crashloop
+    name: Init container failing repeatedly
+    category: init-sidecar
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == PodInitializing"
+      - "containerStatus.lastState.terminated.exitCode != 0"
+    context: |
+      An init container is exiting non-zero, blocking the main containers from
+      starting. Init containers run sequentially and any failure blocks the pod.
+    remediation:
+      - Check the init container's logs (`kubectl logs -c <init> <pod>`)
+      - Verify its image, command, and environment
+      - Ensure the init container has network/DNS access if it calls upstream services
+
   - id: createcontainererror
     name: CreateContainerError
+    category: init-sidecar
     severity: high
     signals:
       - "containerStatus.state.waiting.reason == CreateContainerError"
     context: |
-      The container runtime failed to create the container. Common causes include
-      missing ConfigMaps or Secrets referenced as volumes or environment variables,
-      invalid security context settings, or volume mount issues.
+      The container runtime failed to create the container. Common causes: missing
+      ConfigMaps or Secrets referenced as volumes or environment variables, invalid
+      security context settings, or volume mount issues.
     remediation:
       - Check that all referenced ConfigMaps and Secrets exist
       - Verify volume mounts point to valid paths
       - Check security context requirements (e.g., runAsUser, fsGroup)
 
-  - id: readiness-probe-failing
-    name: Readiness probe failing
-    severity: medium
-    signals:
-      - "pod.status.conditions contains Ready=False"
-      - "event.reason == Unhealthy"
-      - "event.message contains Readiness probe failed"
-    context: |
-      The pod's readiness probe is failing, which means the pod will not receive traffic
-      from services. The application may be starting slowly, the probe endpoint may be
-      misconfigured, or the application may be in a degraded state.
-    remediation:
-      - Verify the readiness probe endpoint path and port are correct
-      - Increase initialDelaySeconds if the app needs more startup time
-      - Check if the application is actually healthy on the probe endpoint
-
-  - id: liveness-probe-restart
-    name: Container restarting due to liveness probe failure
+  - id: createcontainerconfigerror
+    name: CreateContainerConfigError
+    category: init-sidecar
     severity: high
     signals:
-      - "pod.status.containerStatuses[].restartCount > 3"
-      - "event.reason == Unhealthy"
-      - "event.message contains Liveness probe failed"
+      - "containerStatus.state.waiting.reason == CreateContainerConfigError"
     context: |
-      The liveness probe is failing and causing container restarts. The application may
-      be deadlocked, overloaded, or the probe configuration may be too aggressive for
-      the application's behavior.
+      The container config is invalid — almost always a missing envFrom secret/configmap
+      or a volume source that the kubelet cannot resolve. Pod-level error, not an
+      application crash.
     remediation:
-      - Check if the application is actually hanging or deadlocked
-      - Increase timeoutSeconds and failureThreshold for the liveness probe
-      - Ensure the probe endpoint is lightweight and doesn't depend on downstream services
+      - Look at the kubelet's exact error via `kubectl describe pod`
+      - Confirm every ConfigMap / Secret referenced in envFrom or volumes exists
+      - Check that referenced keys exist (e.g. `valueFrom.secretKeyRef.key`)
 
-  - id: service-no-endpoints
-    name: Service has no endpoints
+  - id: invalid-image-ref
+    name: Invalid image reference
+    category: init-sidecar
     severity: high
     signals:
-      - "service.spec.selector exists"
-      - "endpoints.subsets is empty"
+      - "containerStatus.state.waiting.reason == InvalidImageName"
     context: |
-      The service has a selector but no matching pods are running or ready. Traffic to
-      this service will fail. Either no pods match the selector labels, or all matching
-      pods are not ready.
+      The container image reference is syntactically invalid — e.g. an empty tag,
+      an illegal character, or a digest that doesn't parse.
     remediation:
-      - Verify the service selector labels match the pod labels
-      - Check if pods with matching labels exist and are running
-      - Ensure pods pass their readiness probes
+      - Confirm the image string follows `registry/repo:tag` or `...@sha256:...`
+      - Avoid templating traps that leave the image as the empty string
+      - Re-render any Helm/Kustomize values that feed the image field
