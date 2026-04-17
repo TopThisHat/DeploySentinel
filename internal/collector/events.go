@@ -1,0 +1,41 @@
+package collector
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"github.com/deploysentinel/deploysentinel/internal/model"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func (c *Collector) collectEvents(ctx context.Context, namespace string) ([]model.EventInfo, error) {
+	events, err := c.client.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list events: %w", err)
+	}
+
+	sort.Slice(events.Items, func(i, j int) bool {
+		return events.Items[i].LastTimestamp.After(events.Items[j].LastTimestamp.Time)
+	})
+
+	limit := c.maxEvents
+	if len(events.Items) < limit {
+		limit = len(events.Items)
+	}
+
+	var eventInfos []model.EventInfo
+	for _, e := range events.Items[:limit] {
+		eventInfos = append(eventInfos, model.EventInfo{
+			Type:      e.Type,
+			Reason:    e.Reason,
+			Message:   e.Message,
+			Object:    fmt.Sprintf("%s/%s", e.InvolvedObject.Kind, e.InvolvedObject.Name),
+			Count:     e.Count,
+			FirstSeen: e.FirstTimestamp.Time,
+			LastSeen:  e.LastTimestamp.Time,
+		})
+	}
+
+	return eventInfos, nil
+}

@@ -1,0 +1,135 @@
+patterns:
+  - id: crashloopbackoff-oom
+    name: CrashLoopBackOff due to OOM Kill
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
+      - "containerStatus.lastState.terminated.reason == OOMKilled"
+    context: |
+      Container is being OOM killed repeatedly. The container's memory usage exceeds
+      its memory limit, causing the kernel to kill the process. Common causes include
+      memory leaks, undersized limits, or JVM heap misconfiguration.
+    remediation:
+      - Increase memory limits in the resource spec
+      - Profile application memory usage under load
+      - For JVM apps, ensure -Xmx is set below the container memory limit
+
+  - id: crashloopbackoff-exit1
+    name: CrashLoopBackOff with non-zero exit code
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == CrashLoopBackOff"
+      - "containerStatus.lastState.terminated.exitCode != 0"
+    context: |
+      Container is crash-looping with a non-zero exit code. The application is failing
+      to start or crashing shortly after startup. Check logs for the root cause.
+    remediation:
+      - Check container logs for error messages
+      - Verify environment variables and config are correct
+      - Ensure the container image and entrypoint are valid
+
+  - id: imagepullbackoff
+    name: ImagePullBackOff
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == ImagePullBackOff"
+    context: |
+      Kubernetes cannot pull the container image. This is usually caused by an incorrect
+      image name/tag, missing registry credentials, or a private registry without
+      imagePullSecrets configured.
+    remediation:
+      - Verify the image name and tag exist in the registry
+      - Check imagePullSecrets are configured for private registries
+      - Ensure the node has network access to the registry
+
+  - id: pending-insufficient-resources
+    name: Pod Pending due to insufficient resources
+    severity: medium
+    signals:
+      - "pod.status.phase == Pending"
+      - "event.reason == FailedScheduling"
+      - "event.message contains Insufficient"
+    context: |
+      The pod cannot be scheduled because no node has sufficient resources (CPU or memory).
+      Either the resource requests are too high, the cluster is under-provisioned, or other
+      pods are consuming available resources.
+    remediation:
+      - Review and reduce resource requests if they are over-provisioned
+      - Scale up the cluster by adding more nodes
+      - Check for pods consuming excessive resources on existing nodes
+
+  - id: pending-unschedulable
+    name: Pod Pending due to node affinity/taint
+    severity: medium
+    signals:
+      - "pod.status.phase == Pending"
+      - "event.reason == FailedScheduling"
+      - "event.message contains node(s) had taint"
+    context: |
+      The pod cannot be scheduled because no node matches the pod's node affinity, node
+      selector, or toleration requirements. This is a scheduling constraint mismatch.
+    remediation:
+      - Check nodeSelector and nodeAffinity rules match available nodes
+      - Add tolerations if nodes have taints
+      - Verify node labels match the pod's scheduling constraints
+
+  - id: createcontainererror
+    name: CreateContainerError
+    severity: high
+    signals:
+      - "containerStatus.state.waiting.reason == CreateContainerError"
+    context: |
+      The container runtime failed to create the container. Common causes include
+      missing ConfigMaps or Secrets referenced as volumes or environment variables,
+      invalid security context settings, or volume mount issues.
+    remediation:
+      - Check that all referenced ConfigMaps and Secrets exist
+      - Verify volume mounts point to valid paths
+      - Check security context requirements (e.g., runAsUser, fsGroup)
+
+  - id: readiness-probe-failing
+    name: Readiness probe failing
+    severity: medium
+    signals:
+      - "pod.status.conditions contains Ready=False"
+      - "event.reason == Unhealthy"
+      - "event.message contains Readiness probe failed"
+    context: |
+      The pod's readiness probe is failing, which means the pod will not receive traffic
+      from services. The application may be starting slowly, the probe endpoint may be
+      misconfigured, or the application may be in a degraded state.
+    remediation:
+      - Verify the readiness probe endpoint path and port are correct
+      - Increase initialDelaySeconds if the app needs more startup time
+      - Check if the application is actually healthy on the probe endpoint
+
+  - id: liveness-probe-restart
+    name: Container restarting due to liveness probe failure
+    severity: high
+    signals:
+      - "pod.status.containerStatuses[].restartCount > 3"
+      - "event.reason == Unhealthy"
+      - "event.message contains Liveness probe failed"
+    context: |
+      The liveness probe is failing and causing container restarts. The application may
+      be deadlocked, overloaded, or the probe configuration may be too aggressive for
+      the application's behavior.
+    remediation:
+      - Check if the application is actually hanging or deadlocked
+      - Increase timeoutSeconds and failureThreshold for the liveness probe
+      - Ensure the probe endpoint is lightweight and doesn't depend on downstream services
+
+  - id: service-no-endpoints
+    name: Service has no endpoints
+    severity: high
+    signals:
+      - "service.spec.selector exists"
+      - "endpoints.subsets is empty"
+    context: |
+      The service has a selector but no matching pods are running or ready. Traffic to
+      this service will fail. Either no pods match the selector labels, or all matching
+      pods are not ready.
+    remediation:
+      - Verify the service selector labels match the pod labels
+      - Check if pods with matching labels exist and are running
+      - Ensure pods pass their readiness probes
