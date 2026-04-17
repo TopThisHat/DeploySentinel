@@ -105,11 +105,6 @@ func runDiagnose(_ *cobra.Command, args []string, flags *diagnoseFlags) error {
 		return cliError(fmt.Errorf("loading config: %w", err))
 	}
 
-	// API key is only required when we're actually going to call Claude.
-	if !flags.dryRun && cfg.APIKey == "" {
-		return cliError(fmt.Errorf("API key required: set DEPLOYSENTINEL_API_KEY or use --api-key"))
-	}
-
 	red, err := redactor.New(cfg.Redaction.Enabled, cfg.Redaction.Patterns)
 	if err != nil {
 		return cliError(fmt.Errorf("invalid redaction config: %w", err))
@@ -129,7 +124,23 @@ func runDiagnose(_ *cobra.Command, args []string, flags *diagnoseFlags) error {
 		slog.Warn("failed to load pattern catalog", "error", err)
 	}
 
-	a := analyzer.NewClaudeAnalyzer(cfg.APIKey, cfg.Model)
+	// In dry-run mode we skip provider construction entirely — it's never
+	// called, and we don't want to force the user to supply a key just to
+	// preview the sanitized payload.
+	var a analyzer.Provider
+	if !flags.dryRun {
+		a, err = analyzer.NewFromSelection(analyzer.ProviderSelection{
+			Name:       cfg.Provider,
+			APIKey:     cfg.APIKey,
+			Model:      cfg.Model,
+			BaseURL:    cfg.BaseURL,
+			AuthHeader: cfg.AuthHeader,
+			AuthPrefix: cfg.AuthPrefix,
+		})
+		if err != nil {
+			return cliError(err)
+		}
+	}
 
 	opts := diagnoseOptions{
 		kind:      kind,
