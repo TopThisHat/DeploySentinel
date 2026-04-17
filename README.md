@@ -16,10 +16,12 @@ human-readable (or JSON) verdict, with exit codes suitable for CI.
 ## Features
 
 - **One-command diagnosis** — `deploysentinel diagnose deployment/my-app`
+- **Cluster-wide scan** — `deploysentinel scan` finds unhealthy resources across pods, deployments, statefulsets, daemonsets, jobs, ingresses, and PVCs
 - **Real root causes** — correlates Events, Pod status, logs, and Services
 - **Secret-safe** — configurable redactor runs before anything leaves the cluster
 - **CI-friendly** — `--format json`, deterministic exit codes, `--dry-run`
 - **Pattern library** — fast-path detection for common failures (ImagePullBackOff, CrashLoopBackOff, OOMKilled, etc.) before the LLM call
+- **Multi-provider LLM** — Claude (default), OpenAI, or any OpenAI-compatible endpoint
 - **Read-only RBAC** — ships with a minimal ClusterRole
 
 ## Install
@@ -80,6 +82,29 @@ Machine-readable output for CI:
 deploysentinel diagnose deployment/my-app --format json
 ```
 
+Scan a whole namespace (or the whole cluster) for unhealthy resources:
+
+```sh
+deploysentinel scan -n production
+deploysentinel scan --all-namespaces --format json
+```
+
+`scan` does not call the LLM — it surfaces unhealthy targets so you can pipe
+them into `diagnose` for AI analysis.
+
+Use a non-Anthropic provider (OpenAI or any OpenAI-compatible endpoint):
+
+```sh
+deploysentinel diagnose deployment/my-app \
+  --provider openai \
+  --model gpt-4o
+
+deploysentinel diagnose deployment/my-app \
+  --provider openai-compatible \
+  --base-url https://my-llm.example.com/v1 \
+  --model my-model
+```
+
 ## Exit codes
 
 | Code | Meaning                                                          |
@@ -97,15 +122,19 @@ policies.
 All flags can be set via environment variables prefixed with `DEPLOYSENTINEL_`
 (underscores instead of dashes) or in a config file.
 
-| Flag            | Env var                     | Default                          | Purpose                                    |
-| --------------- | --------------------------- | -------------------------------- | ------------------------------------------ |
-| `--api-key`     | `DEPLOYSENTINEL_API_KEY`    | — (required unless `--dry-run`)  | Anthropic API key                          |
-| `-n, --namespace` | `DEPLOYSENTINEL_NAMESPACE` | `default`                        | Kubernetes namespace                       |
-| `--kubeconfig`  | —                           | `$KUBECONFIG` or `~/.kube/config`| Path to kubeconfig                         |
-| `--model`       | `DEPLOYSENTINEL_MODEL`      | `claude-sonnet-4-20250514`       | Claude model id                            |
-| `--log-level`   | `DEPLOYSENTINEL_LOG_LEVEL`  | `info`                           | `debug`, `info`, `warn`, `error`           |
-| `--format`      | `DEPLOYSENTINEL_FORMAT`     | `terminal`                       | `terminal` or `json`                       |
-| `--dry-run`     | —                           | `false`                          | Print the redacted payload; skip API call  |
+| Flag              | Env var                       | Default                          | Purpose                                                                |
+| ----------------- | ----------------------------- | -------------------------------- | ---------------------------------------------------------------------- |
+| `--api-key`       | `DEPLOYSENTINEL_API_KEY`      | — (required unless `--dry-run`)  | LLM provider API key                                                   |
+| `--provider`      | `DEPLOYSENTINEL_PROVIDER`     | `claude`                         | `claude`, `openai`, or `openai-compatible`                             |
+| `--model`         | `DEPLOYSENTINEL_MODEL`        | `claude-sonnet-4-20250514`       | Model identifier passed to the provider                                |
+| `--base-url`      | `DEPLOYSENTINEL_BASE_URL`     | provider default                 | Override the API base URL (required for `openai-compatible`)           |
+| `--auth-header`   | `DEPLOYSENTINEL_AUTH_HEADER`  | `Authorization`                  | HTTP header that carries the API key                                   |
+| `--auth-prefix`   | `DEPLOYSENTINEL_AUTH_PREFIX`  | `Bearer `                        | Prefix prepended to the API key (empty for raw tokens)                 |
+| `-n, --namespace` | `DEPLOYSENTINEL_NAMESPACE`    | `default`                        | Kubernetes namespace                                                   |
+| `--kubeconfig`    | —                             | `$KUBECONFIG` or `~/.kube/config`| Path to kubeconfig                                                     |
+| `--log-level`     | `DEPLOYSENTINEL_LOG_LEVEL`    | `info`                           | `debug`, `info`, `warn`, `error`                                       |
+| `--format`        | `DEPLOYSENTINEL_FORMAT`       | `terminal`                       | `terminal` or `json`                                                   |
+| `--dry-run`       | —                             | `false`                          | Print the redacted payload; skip API call (`diagnose` and `scan`)      |
 
 Config file search path: `./deploysentinel.yaml`, `$HOME/.deploysentinel.yaml`.
 
