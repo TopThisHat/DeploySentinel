@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
@@ -63,8 +65,11 @@ func buildDiagnosticPrompt(state *model.ClusterState, patternContext string) str
 			fmt.Fprintf(&sb, "  Condition: %s=%s reason=%s\n", cond.Type, cond.Status, cond.Reason)
 		}
 
-		allStatuses := append(p.Status.InitContainerStatuses, p.Status.ContainerStatuses...)
-		for _, cs := range allStatuses {
+		allStatuses := make([]corev1.ContainerStatus, 0, len(p.Status.InitContainerStatuses)+len(p.Status.ContainerStatuses))
+		allStatuses = append(allStatuses, p.Status.InitContainerStatuses...)
+		allStatuses = append(allStatuses, p.Status.ContainerStatuses...)
+		for i := range allStatuses {
+			cs := &allStatuses[i]
 			fmt.Fprintf(&sb, "  Container: %s (restarts: %d)\n", cs.Name, cs.RestartCount)
 			if cs.State.Waiting != nil {
 				fmt.Fprintf(&sb, "    State: Waiting (reason: %s, message: %s)\n", cs.State.Waiting.Reason, cs.State.Waiting.Message)
@@ -77,12 +82,13 @@ func buildDiagnosticPrompt(state *model.ClusterState, patternContext string) str
 					cs.State.Terminated.Reason, cs.State.Terminated.ExitCode, cs.State.Terminated.Message)
 			}
 			if cs.LastTerminationState.Terminated != nil {
-				t := cs.LastTerminationState.Terminated
-				fmt.Fprintf(&sb, "    Last Termination: reason=%s exitCode=%d\n", t.Reason, t.ExitCode)
+				lt := cs.LastTerminationState.Terminated
+				fmt.Fprintf(&sb, "    Last Termination: reason=%s exitCode=%d\n", lt.Reason, lt.ExitCode)
 			}
 		}
 
-		for _, c := range p.Spec.Containers {
+		for i := range p.Spec.Containers {
+			c := &p.Spec.Containers[i]
 			fmt.Fprintf(&sb, "  Spec: %s image=%s\n", c.Name, c.Image)
 			if c.Resources.Limits != nil {
 				limitJSON, _ := json.Marshal(c.Resources.Limits)

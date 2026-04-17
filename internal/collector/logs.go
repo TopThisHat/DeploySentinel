@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/deploysentinel/deploysentinel/internal/model"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
 func (c *Collector) collectServices(ctx context.Context, namespace string, matchLabels map[string]string) ([]model.ServiceInfo, error) {
@@ -14,8 +15,9 @@ func (c *Collector) collectServices(ctx context.Context, namespace string, match
 		return nil, fmt.Errorf("failed to list services: %w", err)
 	}
 
-	var serviceInfos []model.ServiceInfo
-	for _, svc := range services.Items {
+	serviceInfos := make([]model.ServiceInfo, 0)
+	for i := range services.Items {
+		svc := &services.Items[i]
 		if !labelsMatch(svc.Spec.Selector, matchLabels) {
 			continue
 		}

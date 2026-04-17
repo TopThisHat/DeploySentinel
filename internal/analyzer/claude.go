@@ -7,6 +7,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+
 	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
@@ -15,13 +16,16 @@ type ClaudeAnalyzer struct {
 	model  string
 }
 
-func NewClaudeAnalyzer(apiKey string) *ClaudeAnalyzer {
+func NewClaudeAnalyzer(apiKey, model string) *ClaudeAnalyzer {
 	client := anthropic.NewClient(
 		option.WithAPIKey(apiKey),
 	)
+	if model == "" {
+		model = "claude-sonnet-4-20250514"
+	}
 	return &ClaudeAnalyzer{
 		client: &client,
-		model:  "claude-sonnet-4-20250514",
+		model:  model,
 	}
 }
 
@@ -62,9 +66,9 @@ func (a *ClaudeAnalyzer) Diagnose(ctx context.Context, state *model.ClusterState
 	}
 
 	var responseText string
-	for _, block := range resp.Content {
-		if block.Type == "text" {
-			responseText = block.Text
+	for i := range resp.Content {
+		if resp.Content[i].Type == "text" {
+			responseText = resp.Content[i].Text
 			break
 		}
 	}
@@ -75,7 +79,7 @@ func (a *ClaudeAnalyzer) Diagnose(ctx context.Context, state *model.ClusterState
 
 	var diagResp diagnosisResponse
 	if err := json.Unmarshal([]byte(responseText), &diagResp); err != nil {
-		return &model.Diagnosis{
+		return &model.Diagnosis{ //nolint:nilerr // fallback: return raw text when Claude doesn't produce valid JSON
 			RootCause: responseText,
 			Severity:  model.SeverityMedium,
 		}, nil

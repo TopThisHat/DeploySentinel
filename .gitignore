@@ -1,1 +1,8 @@
-deploysentinel
+/deploysentinel
+/bin/
+coverage.out
+coverage.html
+*.test
+*.prof
+dist/
+.DS_Store

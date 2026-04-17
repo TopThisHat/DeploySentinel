@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"github.com/charmbracelet/lipgloss"
+
 	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 

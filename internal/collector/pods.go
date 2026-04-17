@@ -6,13 +6,14 @@ import (
 	"io"
 	"strings"
 
-	"github.com/deploysentinel/deploysentinel/internal/model"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
 func (c *Collector) collectPodDetails(ctx context.Context, namespace string, pods *corev1.PodList) ([]model.PodInfo, error) {
-	var podInfos []model.PodInfo
+	podInfos := make([]model.PodInfo, 0, len(pods.Items))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		logs, err := c.collectPodLogs(ctx, namespace, pod.Name, pod)
@@ -30,8 +31,11 @@ func (c *Collector) collectPodDetails(ctx context.Context, namespace string, pod
 func (c *Collector) collectPodLogs(ctx context.Context, namespace, podName string, pod *corev1.Pod) (map[string]string, error) {
 	logs := make(map[string]string)
 
-	containers := append(pod.Spec.InitContainers, pod.Spec.Containers...)
-	for _, container := range containers {
+	containers := make([]corev1.Container, 0, len(pod.Spec.InitContainers)+len(pod.Spec.Containers))
+	containers = append(containers, pod.Spec.InitContainers...)
+	containers = append(containers, pod.Spec.Containers...)
+	for i := range containers {
+		container := &containers[i]
 		log, err := getContainerLog(ctx, c.client, namespace, podName, container.Name, c.logLines, false)
 		if err != nil {
 			logs[container.Name] = fmt.Sprintf("[error fetching logs: %v]", err)
@@ -39,7 +43,8 @@ func (c *Collector) collectPodLogs(ctx context.Context, namespace, podName strin
 		}
 		logs[container.Name] = log
 
-		for _, cs := range pod.Status.ContainerStatuses {
+		for j := range pod.Status.ContainerStatuses {
+			cs := &pod.Status.ContainerStatuses[j]
 			if cs.Name == container.Name && cs.RestartCount > 0 {
 				prevLog, err := getContainerLog(ctx, c.client, namespace, podName, container.Name, c.logLines, true)
 				if err == nil && prevLog != "" {

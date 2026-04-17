@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/deploysentinel/deploysentinel/internal/model"
 	"gopkg.in/yaml.v3"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
 //go:embed catalog/patterns.yaml
@@ -62,8 +64,11 @@ func (m *Matcher) evaluateSignal(state *model.ClusterState, signal string) bool 
 			continue
 		}
 
-		allStatuses := append(pod.Pod.Status.ContainerStatuses, pod.Pod.Status.InitContainerStatuses...)
-		for _, cs := range allStatuses {
+		allStatuses := make([]corev1.ContainerStatus, 0, len(pod.Pod.Status.ContainerStatuses)+len(pod.Pod.Status.InitContainerStatuses))
+		allStatuses = append(allStatuses, pod.Pod.Status.ContainerStatuses...)
+		allStatuses = append(allStatuses, pod.Pod.Status.InitContainerStatuses...)
+		for i := range allStatuses {
+			cs := &allStatuses[i]
 			if cs.State.Waiting != nil {
 				reason := cs.State.Waiting.Reason
 				if strings.Contains(signal, reason) {

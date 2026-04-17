@@ -2,15 +2,18 @@ package cli
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/deploysentinel/deploysentinel/internal/config"
 )
 
 var (
-	kubeconfig string
-	namespace  string
-	apiKey     string
+	Version = "dev"
+	Commit  = "unknown"
+	Date    = "unknown"
 )
 
 func NewRootCommand() *cobra.Command {
@@ -18,13 +21,22 @@ func NewRootCommand() *cobra.Command {
 		Use:   "deploysentinel",
 		Short: "AI-powered Kubernetes diagnostic tool",
 		Long:  "DeploySentinel helps developers diagnose Kubernetes deployment failures using AI-powered root cause analysis.",
+		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+			if err := config.Init(); err != nil {
+				return err
+			}
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+			setupLogger(cfg)
+			return nil
+		},
 	}
 
-	cmd.PersistentFlags().StringVar(&kubeconfig, "kubeconfig", "", "path to kubeconfig file (default: ~/.kube/config)")
-	cmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", "default", "kubernetes namespace")
-	cmd.PersistentFlags().StringVar(&apiKey, "api-key", "", "Anthropic API key (or set DEPLOYSENTINEL_API_KEY)")
-
+	config.BindFlags(cmd)
 	cmd.AddCommand(newDiagnoseCommand())
+	cmd.AddCommand(newVersionCommand())
 
 	return cmd
 }
@@ -36,23 +48,13 @@ func Execute() {
 	}
 }
 
-func resolveKubeconfig() string {
-	if kubeconfig != "" {
-		return kubeconfig
+func setupLogger(cfg *config.Config) {
+	opts := &slog.HandlerOptions{Level: cfg.SlogLevel()}
+	var handler slog.Handler
+	if cfg.Format == "json" {
+		handler = slog.NewJSONHandler(os.Stderr, opts)
+	} else {
+		handler = slog.NewTextHandler(os.Stderr, opts)
 	}
-	if kc := os.Getenv("KUBECONFIG"); kc != "" {
-		return kc
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return home + "/.kube/config"
-}
-
-func resolveAPIKey() string {
-	if apiKey != "" {
-		return apiKey
-	}
-	return os.Getenv("DEPLOYSENTINEL_API_KEY")
+	slog.SetDefault(slog.New(handler))
 }

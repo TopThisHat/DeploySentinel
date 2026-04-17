@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/deploysentinel/deploysentinel/internal/model"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/deploysentinel/deploysentinel/internal/model"
 )
 
 func (c *Collector) collectEvents(ctx context.Context, namespace string) ([]model.EventInfo, error) {
@@ -24,8 +25,9 @@ func (c *Collector) collectEvents(ctx context.Context, namespace string) ([]mode
 		limit = len(events.Items)
 	}
 
-	var eventInfos []model.EventInfo
-	for _, e := range events.Items[:limit] {
+	eventInfos := make([]model.EventInfo, 0, limit)
+	for i := range events.Items[:limit] {
+		e := &events.Items[i]
 		eventInfos = append(eventInfos, model.EventInfo{
 			Type:      e.Type,
 			Reason:    e.Reason,

@@ -3,16 +3,19 @@ package cli
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/deploysentinel/deploysentinel/internal/analyzer"
 	"github.com/deploysentinel/deploysentinel/internal/collector"
+	"github.com/deploysentinel/deploysentinel/internal/config"
 	"github.com/deploysentinel/deploysentinel/internal/knowledge"
 	"github.com/deploysentinel/deploysentinel/internal/model"
 	"github.com/deploysentinel/deploysentinel/internal/renderer"
-	"github.com/spf13/cobra"
 )
 
 func newDiagnoseCommand() *cobra.Command {
@@ -29,7 +32,7 @@ func newDiagnoseCommand() *cobra.Command {
 	return cmd
 }
 
-func runDiagnose(cmd *cobra.Command, args []string) error {
+func runDiagnose(_ *cobra.Command, args []string) error {
 	target := args[0]
 	parts := strings.SplitN(target, "/", 2)
 	if len(parts) != 2 {
@@ -39,15 +42,19 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 	kind := strings.ToLower(parts[0])
 	name := parts[1]
 
-	key := resolveAPIKey()
-	if key == "" {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	if cfg.APIKey == "" {
 		return fmt.Errorf("API key required: set DEPLOYSENTINEL_API_KEY or use --api-key")
 	}
 
-	kc := resolveKubeconfig()
-	fmt.Fprintf(os.Stderr, "Connecting to cluster (kubeconfig: %s)...\n", kc)
+	slog.Debug("connecting to cluster", "kubeconfig", cfg.Kubeconfig)
+	fmt.Fprintf(os.Stderr, "Connecting to cluster (kubeconfig: %s)...\n", cfg.Kubeconfig)
 
-	c, err := collector.New(kc)
+	c, err := collector.New(cfg.Kubeconfig)
 	if err != nil {
 		return fmt.Errorf("failed to connect to cluster: %w", err)
 	}
@@ -55,17 +62,18 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	fmt.Fprintf(os.Stderr, "Collecting state for %s/%s in namespace %s...\n", kind, name, namespace)
+	slog.Info("collecting cluster state", "kind", kind, "name", name, "namespace", cfg.Namespace)
+	fmt.Fprintf(os.Stderr, "Collecting state for %s/%s in namespace %s...\n", kind, name, cfg.Namespace)
 
 	var state *model.ClusterState
 	switch kind {
 	case "deployment", "deploy":
-		state, err = c.CollectDeployment(ctx, namespace, name)
+		state, err = c.CollectDeployment(ctx, cfg.Namespace, name)
 		if err != nil {
 			return err
 		}
 	case "pod", "po":
-		state, err = c.CollectPod(ctx, namespace, name)
+		state, err = c.CollectPod(ctx, cfg.Namespace, name)
 		if err != nil {
 			return err
 		}
@@ -75,7 +83,7 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 
 	matcher, err := knowledge.NewMatcher()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to load pattern catalog: %v\n", err)
+		slog.Warn("failed to load pattern catalog", "error", err)
 	}
 
 	var patternContext string
@@ -87,12 +95,14 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 			for _, p := range patterns {
 				matchedPatternNames = append(matchedPatternNames, p.Name)
 			}
+			slog.Debug("matched patterns", "count", len(patterns), "names", matchedPatternNames)
 		}
 	}
 
+	slog.Info("analyzing with AI", "model", cfg.Model)
 	fmt.Fprintf(os.Stderr, "Analyzing with AI...\n")
 
-	a := analyzer.NewClaudeAnalyzer(key)
+	a := analyzer.NewClaudeAnalyzer(cfg.APIKey, cfg.Model)
 	diagnosis, err := a.Diagnose(ctx, state, patternContext)
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)

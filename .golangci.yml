@@ -1,0 +1,203 @@
+# golangci-lint configuration for DeploySentinel
+# A CLI tool for AI-powered Kubernetes deployment diagnostics.
+#
+# Run: golangci-lint run ./...
+
+run:
+  timeout: 3m
+  go: "1.25.3"
+  tests: true
+  modules-download-mode: readonly
+
+output:
+  formats:
+    - format: colored-line-number
+  sort-results: true
+  sort-order:
+    - linter
+    - severity
+    - file
+
+linters:
+  disable-all: true
+  enable:
+    # Default linters
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - gosimple
+    - ineffassign
+
+    # Formatting
+    - gofmt
+    - goimports
+
+    # Opinionated but useful
+    - gocritic
+
+    # Security
+    - gosec
+
+    # Typos
+    - misspell
+
+    # Performance
+    - prealloc
+
+    # Unnecessary type conversions
+    - unconvert
+
+    # Successor to golint
+    - revive
+
+    # Returning nil on error paths
+    - nilerr
+
+    # HTTP response body leak detection
+    - bodyclose
+
+linters-settings:
+  errcheck:
+    # Check type assertions (x := val.(Type) without ok)
+    check-type-assertions: true
+    # Allow these functions to have unchecked errors.
+    # fmt.Fprint* to stderr is used intentionally for CLI output.
+    exclude-functions:
+      - fmt.Fprint
+      - fmt.Fprintf
+      - fmt.Fprintln
+
+  govet:
+    enable-all: true
+    disable:
+      # fieldalignment is noisy and the gains are negligible for a CLI tool
+      - fieldalignment
+
+  staticcheck:
+    checks:
+      - "all"
+
+  gocritic:
+    enabled-tags:
+      - diagnostic
+      - style
+      - performance
+      - opinionated
+    disabled-checks:
+      # hugeParam triggers on k8s API types passed by value, which is
+      # idiomatic in client-go usage patterns.
+      - hugeParam
+      # unnamedResult is too strict for simple getters and short functions.
+      - unnamedResult
+
+  gosec:
+    excludes:
+      # We intentionally use variable URLs when constructing k8s API requests.
+      - G107  # Url provided to HTTP request as taint input
+      # Subprocess launching may be needed for kubectl fallback paths.
+      - G204  # Audit use of command execution
+
+  goimports:
+    local-prefixes: github.com/deploysentinel/deploysentinel
+
+  revive:
+    rules:
+      - name: blank-imports
+      - name: context-as-argument
+      - name: context-keys-type
+      - name: dot-imports
+      - name: empty-block
+      - name: error-naming
+      - name: error-return
+      - name: error-strings
+      - name: errorf
+      - name: exported
+        arguments:
+          - "checkPrivateReceivers"
+      - name: increment-decrement
+      - name: indent-error-flow
+      - name: package-comments
+      - name: range
+      - name: receiver-naming
+      - name: redefines-builtin-id
+      - name: superfluous-else
+      - name: time-naming
+      - name: unexported-return
+      - name: unreachable-code
+      - name: unused-parameter
+      - name: var-declaration
+      - name: var-naming
+
+  misspell:
+    locale: US
+
+  prealloc:
+    simple: true
+    range-loops: true
+    for-loops: false
+
+  goconst:
+    min-len: 3
+    min-occurrences: 3
+
+issues:
+  # Show all issues from a linter, not just the default 50.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+  exclude-rules:
+    # Test files get relaxed rules.
+    - path: _test\.go
+      linters:
+        - errcheck
+        - gosec
+        - gocritic
+        - prealloc
+        - revive
+
+    # Allow dot-imports for testify and gomega in tests (common pattern).
+    - path: _test\.go
+      text: "dot-imports"
+
+    # Generated or vendored code should not be linted.
+    - path: vendor/
+      linters:
+        - all
+
+    # The main package uses fmt.Fprintln(os.Stderr, ...) for fatal error
+    # output before exit. This is intentional CLI behavior during the
+    # transition to structured logging via slog.
+    - path: cmd/
+      text: "fmt.Fprint"
+      linters:
+        - forbidigo
+
+    # Package comment warnings on internal packages are noise.
+    - path: internal/
+      text: "package-comments"
+      linters:
+        - revive
+
+    # Allow unchecked errors on Close() calls -- the common pattern of
+    # `defer resp.Body.Close()` is fine; the important error is on Read.
+    - text: "Error return value of .*(Close|Flush)"
+      linters:
+        - errcheck
+
+  exclude-dirs:
+    - vendor
+    - third_party
+
+severity:
+  default-severity: warning
+  rules:
+    - linters:
+        - gosec
+      severity: error
+    - linters:
+        - govet
+      severity: error
+    - linters:
+        - staticcheck
+      severity: error
