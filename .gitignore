@@ -6,3 +6,8 @@ coverage.html
 *.prof
 dist/
 .DS_Store
+
+# Agent / harness artifacts (not part of the project)
+.agents/
+.claude/
+skills-lock.json

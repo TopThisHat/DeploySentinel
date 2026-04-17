@@ -34,6 +34,13 @@ Rules:
 - Keep root_cause to a single clear sentence
 - Do NOT include any text outside the JSON object`
 
+// BuildPromptForDryRun exposes the prompt builder so the CLI can print the
+// exact payload that would be sent to Claude. It intentionally has the same
+// behavior as the internal builder — this is the authoritative source.
+func BuildPromptForDryRun(state *model.ClusterState, patternContext string) string {
+	return buildDiagnosticPrompt(state, patternContext)
+}
+
 func buildDiagnosticPrompt(state *model.ClusterState, patternContext string) string {
 	var sb strings.Builder
 

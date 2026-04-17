@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -42,10 +43,22 @@ func NewRootCommand() *cobra.Command {
 }
 
 func Execute() {
-	if err := NewRootCommand().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	err := NewRootCommand().Execute()
+	if err == nil {
+		return
 	}
+	// An exitError carries both the message (if any) and the code to use.
+	// We only print a message when there is one — a successful diagnosis that
+	// simply flagged a problem doesn't need a noisy stderr line.
+	var ee *exitError
+	if errors.As(err, &ee) {
+		if ee.err != nil {
+			fmt.Fprintln(os.Stderr, ee.err)
+		}
+		os.Exit(ee.code)
+	}
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(ExitExecErr)
 }
 
 func setupLogger(cfg *config.Config) {
