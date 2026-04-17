@@ -26,16 +26,10 @@ human-readable (or JSON) verdict, with exit codes suitable for CI.
 
 ## Install
 
-### Homebrew
-
-```sh
-brew install deploysentinel/tap/deploysentinel
-```
-
 ### curl | sh
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/scripts/install.sh | sh
 ```
 
 Honors `VERSION=vX.Y.Z` and `INSTALL_DIR=$HOME/.local/bin`.
@@ -43,19 +37,19 @@ Honors `VERSION=vX.Y.Z` and `INSTALL_DIR=$HOME/.local/bin`.
 ### Docker
 
 ```sh
-docker pull ghcr.io/deploysentinel/deploysentinel:latest
+docker pull ghcr.io/topthishat/deploysentinel:latest
 
 docker run --rm \
   -v "$HOME/.kube:/home/nonroot/.kube:ro" \
   -e DEPLOYSENTINEL_API_KEY \
-  ghcr.io/deploysentinel/deploysentinel:latest \
+  ghcr.io/topthishat/deploysentinel:latest \
   diagnose deployment/my-app -n production
 ```
 
 ### From source
 
 ```sh
-git clone https://github.com/deploysentinel/deploysentinel
+git clone https://github.com/TopThisHat/DeploySentinel
 cd deploysentinel
 make install
 ```
@@ -143,7 +137,7 @@ Config file search path: `./deploysentinel.yaml`, `$HOME/.deploysentinel.yaml`.
 DeploySentinel only needs read access. Apply the bundled ClusterRole:
 
 ```sh
-kubectl apply -f https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/deploy/rbac.yaml
 ```
 
 See [`deploy/rbac.yaml`](deploy/rbac.yaml) for the exact verbs. Bind to whatever
@@ -159,7 +153,7 @@ identity runs the tool (your user, a CI ServiceAccount, etc.).
   env:
     DEPLOYSENTINEL_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
   run: |
-    curl -fsSL https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/scripts/install.sh | sh
+    curl -fsSL https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/scripts/install.sh | sh
     deploysentinel diagnose deployment/${{ env.APP }} \
       -n ${{ env.NAMESPACE }} \
       --format json > diagnosis.json || true
@@ -176,7 +170,7 @@ identity runs the tool (your user, a CI ServiceAccount, etc.).
 diagnose:
   stage: .post
   when: on_failure
-  image: ghcr.io/deploysentinel/deploysentinel:latest
+  image: ghcr.io/topthishat/deploysentinel:latest
   script:
     - deploysentinel diagnose deployment/$APP -n $NAMESPACE --format json
   variables:
@@ -200,7 +194,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: diagnose
-          image: ghcr.io/deploysentinel/deploysentinel:latest
+          image: ghcr.io/topthishat/deploysentinel:latest
           args: ["diagnose", "deployment/my-app", "-n", "production", "--format", "json"]
           env:
             - name: DEPLOYSENTINEL_API_KEY

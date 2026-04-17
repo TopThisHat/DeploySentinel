@@ -3,14 +3,14 @@
 # Downloads the latest release binary for the current platform from GitHub.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/scripts/install.sh | VERSION=v0.2.0 sh
-#   curl -fsSL https://raw.githubusercontent.com/deploysentinel/deploysentinel/main/scripts/install.sh | INSTALL_DIR=$HOME/.local/bin sh
+#   curl -fsSL https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/scripts/install.sh | VERSION=v0.2.0 sh
+#   curl -fsSL https://raw.githubusercontent.com/TopThisHat/DeploySentinel/main/scripts/install.sh | INSTALL_DIR=$HOME/.local/bin sh
 
 set -eu
 
-OWNER="${OWNER:-deploysentinel}"
-REPO="${REPO:-deploysentinel}"
+OWNER="${OWNER:-TopThisHat}"
+REPO="${REPO:-DeploySentinel}"
 BINARY="deploysentinel"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
