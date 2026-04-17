@@ -215,9 +215,15 @@ $ deploysentinel diagnose deployment/api --format json | jq '.severity, .summary
 make check       # fmt + vet + lint + test
 make build       # produce ./bin/deploysentinel
 make test        # race + coverage
+make e2e         # run E2E suite against current $KUBECONFIG
+make e2e-kind    # provision a kind cluster, run E2E, tear it down
 ```
 
-See `CONTRIBUTING.md` for details (TBD).
+The E2E suite lives under `test/e2e/` (build tag `e2e`). It applies broken
+fixtures (image pull, crash loop, PVC, ingress, failing job) to ephemeral
+namespaces, runs the binary in `--dry-run` / `scan --format json` modes,
+and asserts on the output. See `.github/workflows/e2e.yml` for the CI
+runner.
 
 ## License
 

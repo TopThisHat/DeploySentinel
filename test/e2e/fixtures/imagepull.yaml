@@ -1,0 +1,20 @@
+# Fixture: image that does not exist.
+# Expected states: ErrImagePull → ImagePullBackOff.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broken-image
+  namespace: ${NAMESPACE}
+  labels: { app: broken-image, fixture: imagepull }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: broken-image }
+  template:
+    metadata:
+      labels: { app: broken-image }
+    spec:
+      containers:
+        - name: app
+          image: ghcr.io/deploysentinel/this-image-does-not-exist-e2e:never
+          imagePullPolicy: Always

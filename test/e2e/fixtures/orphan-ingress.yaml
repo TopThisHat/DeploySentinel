@@ -1,0 +1,35 @@
+# Fixture: Ingress pointing at a Service that has no Pods/Endpoints backing it.
+# Expected state: the Service has no Endpoints (or empty Subsets), so scan
+# should flag the Ingress/Service combo as missing backends.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ghost-backend
+  namespace: ${NAMESPACE}
+  labels: { fixture: orphan-ingress }
+spec:
+  selector:
+    app: nonexistent-app
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ghost-ingress
+  namespace: ${NAMESPACE}
+  labels: { fixture: orphan-ingress }
+spec:
+  rules:
+    - host: ghost.e2e.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ghost-backend
+                port:
+                  number: 80

@@ -1,0 +1,27 @@
+# Fixture: container that exits non-zero on startup.
+# Expected states: CrashLoopBackOff with restartCount >= 1.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crashloop-app
+  namespace: ${NAMESPACE}
+  labels: { app: crashloop-app, fixture: crashloop }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: crashloop-app }
+  template:
+    metadata:
+      labels: { app: crashloop-app }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["/bin/sh", "-c"]
+          # Log a recognizable marker, then fail. The redactor should not
+          # scrub this marker (it isn't a secret), so the prompt payload
+          # should contain it.
+          args:
+            - |
+              echo "E2E_CRASHLOOP_MARKER: boom at $(date -u)" >&2
+              exit 1

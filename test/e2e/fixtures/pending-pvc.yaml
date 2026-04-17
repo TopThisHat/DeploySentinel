@@ -1,0 +1,14 @@
+# Fixture: PVC requesting a StorageClass that does not exist in the cluster.
+# Expected state: Pending, bind never satisfied.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pending-data
+  namespace: ${NAMESPACE}
+  labels: { fixture: pending-pvc }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: e2e-nonexistent-storage-class
+  resources:
+    requests:
+      storage: 1Gi
